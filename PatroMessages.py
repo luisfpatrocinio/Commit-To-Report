@@ -4,126 +4,215 @@ import pyperclip
 import sys
 import json
 from datetime import datetime, timedelta
-# Importação da biblioteca Gemini API
+# Gemini API library import
 import google.generativeai as genai
-from typing import Optional # Para tipagem opcional
-import time # Adicionado para a lógica de retentativa
+from typing import Optional # For optional typing
+import time # Added for retry logic
 
-# --- Adicionado: Importação e carregamento de .env ---
+# --- Added: .env import and loading ---
 try:
-    # Tenta carregar variáveis de ambiente do .env
+    # Tries to load environment variables from .env
     from dotenv import load_dotenv
-    load_dotenv() # Carrega variáveis do arquivo .env na pasta do script/execução
+    load_dotenv() # Loads variables from the .env file in the script/execution folder
 except ImportError:
-    print("Aviso: A biblioteca 'python-dotenv' não está instalada. A chave API será buscada apenas nas variáveis de ambiente do sistema.")
+    print("Warning: The 'python-dotenv' library is not installed. The API key will only be searched for in system environment variables.")
 # ----------------------------------------------------
 
 
-# Variável de ambiente para a chave da API (o usuário deve configurar isso)
-# Em um ambiente real, o usuário deve garantir que GEMINI_API_KEY esteja configurada.
+# Environment variable for the API key (user must configure this)
+# In a real environment, the user must ensure that GEMINI_API_KEY is configured.
 API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
 
 SETTINGS_FILE = 'settings.json'
+DEFAULT_SETTINGS = {
+    "show_hashes": True,
+    "report_language": "English",  # NEW SETTING: Sets the output language for the report
+    "colors": {
+        "success_hex": "#2ecc71", # Green for success
+        "error_hex": "#e74c3c",   # Red for errors
+        "warning_hex": "#f1c40f", # Yellow for warnings
+        "header_hex": "#3498db"   # Blue for headers/info
+    }
+}
 
-# --- CONFIGURAÇÃO GLOBAL DE CORES (ANSI) ---
-# Mapeia cores semânticas para códigos ANSI para saída no console.
+# --- GLOBAL COLOR CONFIGURATION (ANSI) ---
+# Maps semantic colors to ANSI codes for console output.
 ANSI_COLORS = {
-    "SUCCESS": "\033[92m", # Verde Claro
-    "ERROR": "\033[91m",   # Vermelho Claro
-    "WARNING": "\033[93m", # Amarelo Claro
-    "HEADER": "\033[94m",  # Azul Claro
+    "SUCCESS": "\033[92m", # Light Green
+    "ERROR": "\033[91m",   # Light Red
+    "WARNING": "\033[93m", # Light Yellow
+    "HEADER": "\033[94m",  # Light Blue
     "RESET": "\033[0m"
 }
-# Dicionário global que armazenará as cores Hex carregadas do settings.json
+# Global dictionary that will store the Hex colors loaded from settings.json
 APP_COLORS = {}
+
+# --- LANGUAGE MAPPING AND INSTRUCTIONS ---
+LANG_MAPPING = {
+    "English": {
+        "instruction": (
+            "You are a Daily Report assistant for game development. "
+            "Your task is to analyze raw commit messages, planned focus, and blockers, "
+            "and generate a concise Daily Report in **English**, following the provided standard format. "
+            "Summarize the advances in a single line (maximum 150 characters), maintaining objectivity and "
+            "**AVOIDING ANY EMOJI in the summary text and Focus/Blocker items**."
+            "The output format MUST strictly be the following, using ONLY the emojis indicated in the headers, with no additional introduction or conclusion: "
+            ":white_check_mark: **Advances:** [One-line summary]\n"
+            ":pencil: **Focus:** [List of focus items, starting with '*']\n"
+            ":warning: **Blockers:** [Issues or N/A]"
+        ),
+        "advances_input_header": "ADDITIONAL MANUAL ADVANCES",
+        "focus_input_header": "PLANNED FOCUS FOR TODAY",
+        "blocks_input_header": "BLOCKERS / ISSUES",
+        "report_header_text": "", # ALTERADO: Removido o cabeçalho final.
+        "blocks_na": "N/A",
+    },
+    "Portuguese": {
+        "instruction": (
+            "Você é um assistente de Daily Report de desenvolvimento de jogos. "
+            "Sua tarefa é analisar as mensagens de commit brutas, o foco planejado e os bloqueios, "
+            "e gerar um Daily Report conciso em **Português**, seguindo o formato padrão fornecido. "
+            "Resuma os avanços em uma única linha (máximo 150 caracteres), mantendo a objetividade e "
+            "**EVITANDO QUALQUER EMOJI no texto do resumo e nos itens de Foco/Bloqueio**."
+            "O formato de saída DEVE ser estritamente o seguinte, usando APENAS os emojis indicados nos cabeçalhos, sem introdução ou conclusão adicionais: "
+            ":white_check_mark: **Avanços:** [Resumo em uma linha]\n"
+            ":pencil: **Foco:** [Lista de itens do foco, iniciando com '*']\n"
+            ":warning: **Bloqueio:** [Problemas ou N/A]"
+        ),
+        "advances_input_header": "AVANÇOS MANUAIS ADICIONAIS",
+        "focus_input_header": "FOCO PLANEJADO PARA HOJE",
+        "blocks_input_header": "BLOQUEIOS / PROBLEMAS",
+        "report_header_text": "", # ALTERADO: Removido o cabeçalho final.
+        "blocks_na": "N/A",
+    }
+}
+# ----------------------------------------
+
 
 def colorize_text(text: str, color_name: str) -> str:
     """
-    Aplica códigos ANSI ao texto para colorir a saída no console, 
-    usando as chaves de cores semânticas (SUCCESS, ERROR, etc.).
+    Applies ANSI codes to the text to color the console output, 
+    using semantic color keys (SUCCESS, ERROR, etc.).
     """
-    # Note: O código usa o nome semântico para pegar o código ANSI correspondente,
-    # ignorando o valor Hex no APP_COLORS, pois terminais não suportam todos os HEX.
+    # Note: The code uses the semantic name to get the corresponding ANSI code.
     color_code = ANSI_COLORS.get(color_name.upper(), ANSI_COLORS["RESET"])
     return f"{color_code}{text}{ANSI_COLORS['RESET']}"
 
-# --- CONFIGURAÇÃO GLOBAL ---
-# Define o diretório do script e o caminho completo para o arquivo de debug.
+# --- GLOBAL CONFIGURATION ---
+# Defines the script directory and the full path to the debug file.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEBUG_PROMPT_FILENAME = "lastPrompt.txt"
+DEBUG_PROMPT_FILENAME = "lastPrompt.txt"  # Renamed debug file
 DEBUG_PROMPT_FILE = os.path.join(SCRIPT_DIR, DEBUG_PROMPT_FILENAME)
-
-DEFAULT_SETTINGS = {
-    "show_hashes": True,
-    "colors": {
-        "success_hex": "#2ecc71", # Verde para sucesso
-        "error_hex": "#e74c3c",   # Vermelho para erros
-        "warning_hex": "#f1c40f", # Amarelo para avisos
-        "header_hex": "#3498db"   # Azul para cabeçalhos/info
-    }
-}
 # --------------------------
 
-# --- Constante de Instrução do Sistema (Definida globalmente para uso na configuração) ---
-SYSTEM_INSTRUCTION_REPORT = (
-    "Você é um assistente de Daily Report de desenvolvimento de jogos. "
-    "Sua tarefa é analisar as mensagens de commit brutas, o foco planejado e os bloqueios, "
-    "e gerar um Daily Report conciso em Português, seguindo o formato padrão fornecido. "
-    "Resuma os avanços em uma única linha (máximo 150 caracteres), mantendo a objetividade e "
-    "**EVITANDO QUALQUER EMOJI no texto do resumo e nos itens de Foco/Bloqueio**."
-    "O formato de saída DEVE ser estritamente o seguinte, usando APENAS os emojis indicados nos cabeçalhos, sem introdução ou conclusão adicionais: "
-    ":white_check_mark: **Avanços:** [Resumo em uma linha]\n"
-    ":pencil: **Foco:** [Lista de itens do foco, iniciando com '*']\n"
-    ":warning: **Bloqueio:** [Problemas ou N/A]"
-)
-# -------------------------------------------------------------------------------------
+
+def get_lang_config(settings):
+    """Retrieves the language configuration based on settings, defaulting to English."""
+    lang = settings.get("report_language", "English")
+    # Returns the configuration for the language, or falls back to English if the set language is not supported
+    return LANG_MAPPING.get(lang, LANG_MAPPING["English"])
+
+
+def display_header():
+    """
+    Clears the terminal and displays a centered header (modular for other projects).
+    """
+    # Clears the terminal for Windows/Linux/macOS
+    os.system('cls' if os.name == 'nt' else 'clear')
+
+    TITLE = "COMMIT-TO-REPORT (GEMINI-AI AUTOMATION TOOL)"
+    LINE = "================================================="
+    WIDTH = 65
+
+    def center_text(text):
+        return text.center(WIDTH)
+
+    header_lines = [
+        "",
+        center_text(LINE),
+        center_text(TITLE),
+        center_text(LINE),
+        ""
+    ]
+    
+    # Applies the header color
+    header_output = "\n".join(header_lines)
+    print(colorize_text(header_output, "HEADER"))
+
+
+def display_credits():
+    """
+    Displays the developer credit message when the program ends.
+    """
+    WIDTH = 65
+    GITHUB_URL = "https://github.com/luisfpatrocinio"
+    
+    credit_lines = [
+        "",
+        f"|--- {colorize_text('COMMIT-TO-REPORT', 'HEADER')} ---|",
+        f"Created by: Patrocinio",
+        f"GitHub: {GITHUB_URL}",
+        "",
+        f"Thank you for using it!",
+        "",
+    ]
+    
+    # Displays the top line
+    print(colorize_text("-" * WIDTH, "HEADER"))
+    
+    # Displays the credits (using success color for a positive closure)
+    for line in credit_lines:
+        print(colorize_text(line.center(WIDTH), "SUCCESS")) 
+        
+    # Displays the bottom line
+    print(colorize_text("-" * WIDTH, "HEADER"))
 
 
 def load_settings():
     """
-    Carrega as configurações do arquivo settings.json. Se não existir, cria um.
+    Loads settings from the settings.json file. Creates one if it doesn't exist.
     """
     global APP_COLORS
 
     if not os.path.exists(SETTINGS_FILE):
-        print(colorize_text("Arquivo de configurações não encontrado. Criando um novo com as configurações padrão.", "WARNING"))
+        print(colorize_text("Configuration file not found. Creating a new one with default settings.", "WARNING"))
         with open(SETTINGS_FILE, 'w', encoding='utf-8') as f:
             json.dump(DEFAULT_SETTINGS, f, indent=4)
-        print(colorize_text("Arquivo 'settings.json' criado com sucesso.", "SUCCESS"))
+        print(colorize_text("Successfully created 'settings.json'.", "SUCCESS"))
     else:
-        print(colorize_text("Configurações lidas com sucesso do arquivo 'settings.json'.", "SUCCESS"))
+        print(colorize_text("Successfully read configurations from 'settings.json'.", "SUCCESS"))
     
     with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
         settings = json.load(f)
     
-    # Armazena as cores Hex carregadas (apenas para documentação/referência)
+    # Stores the loaded Hex colors (only for documentation/reference)
     APP_COLORS.update(settings.get("colors", DEFAULT_SETTINGS["colors"]))
 
     return settings
 
 def get_commit_message(commit_hash):
     """
-    Busca a mensagem completa de um commit a partir do seu hash usando o comando git.
+    Fetches the full commit message from its hash using the git command.
     """
     try:
         command = ['git', 'show', '--no-patch', '--no-notes', '--pretty=format:%B', commit_hash]
         result = subprocess.run(command, capture_output=True, text=True, check=True, encoding='utf-8')
         return result.stdout.strip()
     except subprocess.CalledProcessError as e:
-        # Erro comum se o script não estiver no repositório ou o hash for inválido
-        print(colorize_text(f"Erro ao buscar o commit {commit_hash}: {e.stderr.strip()}", "ERROR"), file=sys.stderr)
+        # Common error if the script is not in the repository or the hash is invalid
+        print(colorize_text(f"Error fetching commit {commit_hash}: {e.stderr.strip()}", "ERROR"), file=sys.stderr)
         return None
     except FileNotFoundError:
-        print(colorize_text("Erro: O comando 'git' não foi encontrado. Certifique-se de que o Git está instalado e no seu PATH.", "ERROR"), file=sys.stderr)
+        print(colorize_text("Error: The 'git' command was not found. Make sure Git is installed and in your PATH.", "ERROR"), file=sys.stderr)
         return None
 
 def get_commit_timestamp(commit_hash):
     """
-    Busca o timestamp de um commit a partir do seu hash.
+    Fetches the timestamp of a commit from its hash.
     """
     try:
-        # O formato %ad com --date=format... retorna a data do autor, formatada.
+        # The %ad format with --date=format... returns the author date, formatted.
         command = ['git', 'show', '--no-patch', '--no-notes', '--pretty=format:%ad', '--date=format:%Y-%m-%d %H:%M:%S', commit_hash]
         result = subprocess.run(command, capture_output=True, text=True, check=True, encoding='utf-8')
         return result.stdout.strip()
@@ -134,7 +223,7 @@ def get_commit_timestamp(commit_hash):
 
 def format_message(commit_hash, timestamp, message, show_hashes):
     """
-    Formata a mensagem de commit com base nas configurações.
+    Formats the commit message based on configurations.
     """
     output = ""
     if show_hashes:
@@ -146,7 +235,7 @@ def format_message(commit_hash, timestamp, message, show_hashes):
 
 def compile_messages(hashes, show_hashes):
     """
-    Compila as mensagens, timestamps e hashes em uma única string formatada.
+    Compiles messages, timestamps, and hashes into a single formatted string.
     """
     messages = []
     for h in hashes:
@@ -158,34 +247,34 @@ def compile_messages(hashes, show_hashes):
 
 def get_commits_by_date_range(show_hashes):
     """
-    Busca commits do período necessário:
-    - Segunda-feira (dia 0): Pega 3 dias (Sex, Sáb, Dom) + Hoje. Total de 4 dias no filtro para incluir as 72h + commits de segunda.
-    - Outros dias: Pega 2 dias (Hoje e Ontem).
+    Fetches commits for the required period:
+    - Monday (day 0): Takes 3 days (Fri, Sat, Sun) + Today. Total of 4 days in the filter to include 72h + Monday commits.
+    - Other days: Takes 2 days (Today and Yesterday).
     """
     today = datetime.now()
     
-    # 0 = Segunda-feira, 6 = Domingo
+    # 0 = Monday, 6 = Sunday
     if today.weekday() == 0:  
-        # Segunda-feira: retrocede 3 dias (para incluir sexta)
+        # Monday: step back 3 days (to include Friday)
         days_to_look_back = 3
-        print(colorize_text("Detectado Segunda-feira: Buscando commits dos últimos 3 dias úteis (Sexta, Sábado, Domingo) + Hoje.", "HEADER")) 
+        print(colorize_text("Monday detected: Fetching commits from the last 3 working days (Friday, Saturday, Sunday) + Today.", "HEADER")) 
     else:
-        # Terça a sexta: retrocede 1 dia (para incluir ontem)
+        # Tuesday to Friday: step back 1 day (to include yesterday)
         days_to_look_back = 1
-        print(colorize_text("Buscando commits de ontem e hoje.", "HEADER"))
+        print(colorize_text("Fetching commits from yesterday and today.", "HEADER"))
 
-    # Calcula a data de início (início do dia 'days_to_look_back' atrás)
+    # Calculates the start date (start of the day 'days_to_look_back' ago)
     since_date_dt = today - timedelta(days=days_to_look_back)
     
-    # Formato de data para o Git (YYYY-MM-DD)
+    # Date format for Git (YYYY-MM-DD)
     since_date = since_date_dt.strftime('%Y-%m-%d')
-    until_date = (today + timedelta(days=1)).strftime('%Y-%m-%d') # Vai até o final de hoje
+    until_date = (today + timedelta(days=1)).strftime('%Y-%m-%d') # Goes up to the end of today
     
     
-    print(colorize_text(f"Filtrando commits desde {since_date} (exclusivo) até {today.strftime('%Y-%m-%d')} (inclusivo)...", "HEADER"))
+    print(colorize_text(f"Filtering commits since {since_date} (exclusive) until {today.strftime('%Y-%m-%d')} (inclusive)...", "HEADER"))
 
     try:
-        # --since e --until são usados para restringir o período
+        # --since and --until are used to restrict the period
         command = ['git', 'log', 
             f'--since={since_date}', 
             f'--until={until_date}',
@@ -194,229 +283,236 @@ def get_commits_by_date_range(show_hashes):
         result = subprocess.run(command, capture_output=True, text=True, check=True, encoding='utf-8')
         hashes = result.stdout.strip().split('\n')
         
-        # Filtra hashes vazios que podem surgir se não houver commits
+        # Filters empty hashes that may appear if there are no commits
         valid_hashes = [h for h in hashes if h]
         
         if not valid_hashes:
-            print(colorize_text("Nenhum commit encontrado no período especificado.", "WARNING"))
+            print(colorize_text("No commits found in the specified period.", "WARNING"))
             return None
 
         return compile_messages(valid_hashes, show_hashes)
 
     except subprocess.CalledProcessError as e:
-        print(colorize_text(f"Erro ao obter commits por data: {e.stderr}", "ERROR"), file=sys.stderr)
+        print(colorize_text(f"Error getting commits by date: {e.stderr}", "ERROR"), file=sys.stderr)
         return None
 
 
 def configure_gemini_model() -> Optional[genai.GenerativeModel]:
     """
-    Configura e retorna a instância do modelo GenerativeModel do Gemini.
+    Configures and returns the Gemini GenerativeModel instance.
     """
     global API_KEY
     if not API_KEY:
-        print(colorize_text("Erro: A variável de ambiente GEMINI_API_KEY não foi encontrada.", "ERROR"), file=sys.stderr)
-        print(colorize_text("Por favor, configure-a para usar o modo de Daily Report automático.", "ERROR"))
+        print(colorize_text("Error: The GEMINI_API_KEY environment variable was not found.", "ERROR"), file=sys.stderr)
+        print(colorize_text("Please configure it to use the automatic Daily Report mode.", "ERROR"))
         return None
 
     try:
         genai.configure(api_key=API_KEY)
         
-        # Configuração do modelo: Temperatura mais baixa e mais tokens para estabilidade
+        # Model configuration: Lower temperature and more tokens for stability
         config = {
-            "temperature": 0.1,  # Mais focado na instrução e menos criativo (mais estável)
-            "max_output_tokens": 2048 # Aumentado para dar margem de processamento
+            "temperature": 0.1,  # More focused on the instruction and less creative (more stable)
+            "max_output_tokens": 2048 # Increased to provide processing margin
         }
         
-        # Usando gemini-2.5-flash
+        # Using gemini-2.5-flash
         return genai.GenerativeModel(model_name="gemini-2.5-flash", generation_config=config)
     except Exception as e:
-        print(colorize_text(f"Erro ao configurar o modelo Gemini: {e}", "ERROR"), file=sys.stderr)
+        print(colorize_text(f"Error configuring the Gemini model: {e}", "ERROR"), file=sys.stderr)
         return None
 
-def generate_daily_report(model: genai.GenerativeModel, raw_commits: str, custom_advances: str = "", focus: str = "", blocks: str = "") -> Optional[str]:
+def generate_daily_report(model: genai.GenerativeModel, raw_commits: str, custom_advances: str = "", focus: str = "", blocks: str = "", lang_config: dict = LANG_MAPPING["English"]) -> Optional[str]:
     """
-    Gera o Daily Report resumido usando o Gemini AI em um único envio.
-    A instrução do sistema é enviada como parte do prompt do usuário.
+    Generates the summarized Daily Report using Gemini AI in a single submission.
+    Uses the language configuration provided.
     """
     
-    # --- Formatação dos Avanços ---
+    # --- Formatting Advances using dynamic headers ---
     all_advances_input = raw_commits
     if custom_advances.strip():
-        all_advances_input += f"\n--- AVANÇOS MANUAIS ADICIONAIS ---\n{custom_advances}\n"
+        all_advances_input += f"\n--- {lang_config['advances_input_header']} ---\n{custom_advances}\n"
     
-    # Verifica e formata os itens de Foco e Bloqueio em listas
+    # Checks and formats Focus and Blockers items into lists
     if focus:
         focus_list = "\n".join([f"* {item.strip()}" for item in focus.split(',') if item.strip()])
     else:
-        focus_list = "* N/A"
+        focus_list = f"* {lang_config['blocks_na']}"
         
-    # Define o texto de Bloqueios.
-    blocks_text = "N/A" if blocks.lower().strip() in ('n/a', 'nenhum', '') else blocks
+    # Defines the Blockers text.
+    blocks_text = lang_config['blocks_na'] if blocks.lower().strip() in ('n/a', 'none', lang_config['blocks_na'].lower(), '') else blocks
 
-    # Prepara o prompt, garantindo que o modelo saiba sua função e formato
+    # Prepares the prompt, ensuring the model knows its role and format
     user_prompt = (
-        f"{SYSTEM_INSTRUCTION_REPORT}\n\n"
-        f"Gere um Daily Report de equipe com base nas seguintes informações:\n\n"
-        f"--- MENSAGENS DE COMMIT E AVANÇOS ---\n{all_advances_input}\n"
-        f"--- FOCO PLANEJADO PARA HOJE ---\n{focus_list}\n\n"
-        f"--- BLOQUEIOS / PROBLEMAS ---\n{blocks_text}\n\n"
-        f"Gere o relatório agora, seguindo estritamente o formato de três pontos (Avanços, Foco, Bloqueio) e a instrução do sistema."
+        f"{lang_config['instruction']}\n\n"
+        f"Generate a team Daily Report based on the following information:\n\n"
+        f"--- COMMIT MESSAGES AND ADVANCES ---\n{all_advances_input}\n"
+        f"--- {lang_config['focus_input_header']} ---\n{focus_list}\n\n"
+        f"--- {lang_config['blocks_input_header']} ---\n{blocks_text}\n\n"
+        f"Generate the report now, strictly following the three-point format (Advances, Focus, Blockers) and the system instruction."
     )
 
     try:
-        print(colorize_text("\nGerando Daily Report com Gemini AI...", "HEADER"))
+        print(colorize_text("\nGenerating Daily Report with Gemini AI...", "HEADER"))
         
-        # --- Aviso de Tamanho do Prompt ---
+        # --- Prompt Size Warning ---
         prompt_size = len(user_prompt.encode('utf-8'))
-        print(f"Tamanho do Prompt (em bytes): {prompt_size}")
+        print(f"Prompt Size (in bytes): {prompt_size}")
         # -------------------------------------
 
-        # --- Salva o prompt para depuração antes de chamar a API ---
+        # --- Saves the prompt for debugging before calling the API ---
         try:
             with open(DEBUG_PROMPT_FILE, "w", encoding='utf-8') as f:
                 f.write(user_prompt)
-            print(colorize_text(f"✔ Prompt salvo em '{DEBUG_PROMPT_FILENAME}' para depuração.", "SUCCESS"))
+            print(colorize_text(f"✔ Prompt saved to '{DEBUG_PROMPT_FILENAME}' for debugging.", "SUCCESS"))
         except Exception as e:
-            print(colorize_text(f"Erro ao salvar prompt de depuração: {e}", "ERROR"), file=sys.stderr)
+            print(colorize_text(f"Error saving debug prompt: {e}", "ERROR"), file=sys.stderr)
         # -----------------------------------------------------------------
         
-        # --- Lógica de Único Envio ---
+        # --- Single Submission Logic ---
         response = model.generate_content(
             contents=user_prompt
         )
         
-        # Verifica a validade da resposta ANTES de acessar response.text
+        # Checks the validity of the response BEFORE accessing response.text
         if response.candidates and response.candidates[0].content and response.candidates[0].content.parts:
-            # Sucesso: Extrai o texto
+            # Success: Extracts the text
             text = response.text.strip()
             
-            # Substitui os marcadores de emoji no output para o emoji real para exibição/cópia
+            # Replaces the emoji markers in the output with the actual emoji for display/copy
             text = text.replace(":white_check_mark:", "✅")
             text = text.replace(":pencil:", "📝")
             text = text.replace(":warning:", "⚠️")
             return text
         else:
-            # Falha na geração (finish_reason)
+            # Generation failure (finish_reason)
             finish_reason = response.candidates[0].finish_reason if response.candidates and response.candidates[0].finish_reason else "UNKNOWN"
-            error_message = f"Geração falhou (Finish Reason: {finish_reason}). Verifique o arquivo '{DEBUG_PROMPT_FILENAME}'."
+            error_message = f"Generation failed (Finish Reason: {finish_reason}). Check the file '{DEBUG_PROMPT_FILENAME}'."
             
-            # Se a falha for de segurança (FINISH_REASON_SAFETY), adiciona mensagem
+            # If the failure is security-related (FINISH_REASON_SAFETY), adds message
             if finish_reason == 2: # 2 = FINISH_REASON_SAFETY
-                error_message += " Causa provável: O conteúdo do prompt violou as políticas de segurança."
+                error_message += " Probable cause: The prompt content violated safety policies."
                 
             raise Exception(error_message)
 
     except Exception as e:
-        print(colorize_text(f"\nErro na chamada da API Gemini: {e}", "ERROR"), file=sys.stderr)
+        print(colorize_text(f"\nError in Gemini API call: {e}", "ERROR"), file=sys.stderr)
         return None
 
 def main():
     """
-    Função principal para gerar o Daily Report automático.
+    Main function to generate the automatic Daily Report.
     """
+    display_header() # New header
+
     settings = load_settings()
+    lang_config = get_lang_config(settings) # Load language configuration
     show_hashes = settings.get("show_hashes", True)
     
     # ----------------------------------------------------------------------
-    # 1. Obter Commits (Automático - 2 ou 3 dias)
+    # 1. Get Commits (Automatic - 2 or 3 days)
     # ----------------------------------------------------------------------
     model = configure_gemini_model()
     if not model:
-        print(colorize_text("Ajuste a sua API Key e tente novamente.", "ERROR"))
+        print(colorize_text("Adjust your API Key and try again.", "ERROR"))
         return
 
-    # Sempre pega o raw para análise da IA (com hashes)
+    # Always fetches the raw data for AI analysis (with hashes)
     raw_commits = get_commits_by_date_range(show_hashes=True) 
     
     if not raw_commits:
-        print(colorize_text("Nenhum commit encontrado no período para gerar o relatório.", "WARNING"), file=sys.stderr)
-        # Permite continuar mesmo sem commits, se houver avanços manuais
+        print(colorize_text("No commits found in the period to generate the report.", "WARNING"), file=sys.stderr)
+        # Allows continuing even without commits, if there are manual advances
     
     # ----------------------------------------------------------------------
-    # 2. Coletar Foco, Bloqueios e Avanços Manuais
+    # 2. Collect Focus, Blockers, and Manual Advances
     # ----------------------------------------------------------------------
-    print(colorize_text("\n--- INFORMAÇÕES ADICIONAIS PARA O RELATÓRIO ---", "HEADER"))
-    custom_advances = input("Avanços feitos que NÃO ESTÃO nos commits (ou deixe vazio): ").strip()
-    focus = input("Foco planejado para hoje (separado por vírgulas, ex: 'corrigir bug X, iniciar feature Y'): ").strip()
-    blocks = input("Bloqueios ou problemas (N/A se não houver): ").strip()
+    print(colorize_text("\n--- ADDITIONAL INFORMATION FOR THE REPORT ---", "HEADER"))
+    custom_advances = input("Advances made that are NOT in the commits (or leave empty): ").strip()
+    focus = input("Planned focus for today (separated by commas, e.g.: 'fix bug X, start feature Y'): ").strip()
+    blocks = input(f"Blockers or issues ({lang_config['blocks_na']} if none): ").strip()
     
-    # Se não houver commits NEM avanços manuais, encerra
+    # If there are NO commits NOR manual advances, exit
     if not raw_commits and not custom_advances:
-        print(colorize_text("\nNenhum avanço (commits ou manual) para gerar o relatório. Encerrando.", "WARNING"), file=sys.stderr)
+        print(colorize_text("\nNo advances (commits or manual) to generate the report. Exiting.", "WARNING"), file=sys.stderr)
         return
         
     # ----------------------------------------------------------------------
-    # 3. Gerar Relatório via Gemini AI
+    # 3. Generate Report via Gemini AI
     # ----------------------------------------------------------------------
-    report = generate_daily_report(model, raw_commits, custom_advances, focus, blocks)
+    report = generate_daily_report(model, raw_commits, custom_advances, focus, blocks, lang_config)
     
     if not report:
-        print(colorize_text("Não foi possível gerar o relatório. Encerrando.", "ERROR"), file=sys.stderr)
+        print(colorize_text("Could not generate the report. Exiting.", "ERROR"), file=sys.stderr)
         return
 
-    # Compila o texto final (SEM o cabeçalho no corpo do texto)
+    # Compiles the final text (WITHOUT the header in the text body)
     compiled_text_body = report
     output_filename = "daily_report.txt"
     
-    # Cabeçalho completo para exibição/cópia
-    full_report_text = "@everyone 🚀 Hora do Daily Report! 🚀\n\n" + compiled_text_body
+    # Full header for display/copy (uses dynamic text from language config)
+    # Since report_header_text is now "", full_report_text contains ONLY the AI body.
+    full_report_text = lang_config['report_header_text'] + compiled_text_body
 
 
     # ----------------------------------------------------------------------
-    # 4. Exibir, Perguntar para Edição e Salvar
+    # 4. Display, Ask for Editing, and Save
     # ----------------------------------------------------------------------
     print(colorize_text("\n" + "="*70, "HEADER"))
-    print(colorize_text("DAILY REPORT GERADO:", "HEADER"))
+    print(colorize_text("GENERATED DAILY REPORT:", "HEADER"))
     print(colorize_text("="*70, "HEADER"))
-    print(compiled_text_body) # Exibe APENAS o corpo
+    print(compiled_text_body) # Displays ONLY the body
     print(colorize_text("="*70, "HEADER"))
     
     
-    # Salva o arquivo temporariamente para edição (usa o texto COMPLETO)
+    # Saves the file temporarily for editing (uses the FULL text)
     with open(output_filename, "w", encoding='utf-8') as f:
         f.write(full_report_text)
 
-    # Copia o texto COMPLETO para a área de transferência
+    # Copies the FULL text to the clipboard
     try:
         pyperclip.copy(full_report_text)
-        print(colorize_text("\n✔ Sucesso! O relatório foi copiado para a área de transferência.", "SUCCESS"))
+        print(colorize_text("\n✔ Success! The report has been copied to the clipboard.", "SUCCESS"))
     except pyperclip.PyperclipException as e:
-        print(colorize_text(f"\n! Aviso: Não foi possível copiar para a área de transferência. Erro: {e}", "WARNING"), file=sys.stderr)
+        print(colorize_text(f"\n! Warning: Could not copy to clipboard. Error: {e}", "WARNING"), file=sys.stderr)
     
-    # Pergunta sobre edição
-    save_choice = input("Deseja salvar o relatório em arquivo? (s/n): ").strip().lower()
+    # Asks about editing
+    save_choice = input("Do you want to save the report to a file? (y/n): ").strip().lower()
 
-    if save_choice == 's':
-        edit_choice = input("Deseja editar o relatório antes de salvar permanentemente? (s/n): ").strip().lower()
+    if save_choice == 'y':
+        edit_choice = input("Do you want to edit the report before saving permanently? (y/n): ").strip().lower()
         
-        if edit_choice == 's':
+        if edit_choice == 'y':
             try:
-                # Tenta abrir o arquivo no editor de texto padrão
+                # Tries to open the file in the default text editor
                 if sys.platform == "win32":
                     os.system(f'notepad "{output_filename}"')
                 elif sys.platform == "darwin":
-                    os.system(f'open -e "{output_filename}"') # Para macOS
+                    os.system(f'open -e "{output_filename}"') # For macOS
                 else:
-                    os.system(f'nano "{output_filename}"') # Para Linux/Outros
+                    os.system(f'nano "{output_filename}"') # For Linux/Others
                     
-                # Recarrega o conteúdo após a edição para salvar
+                # Reloads the content after editing to save
                 with open(output_filename, 'r', encoding='utf-8') as f:
-                    # Este texto (final_text) é o que foi editado/salvo pelo usuário.
+                    # This text (final_text) is what was edited/saved by the user.
                     final_text = f.read()
                 
-                print(colorize_text(f"\n✔ Relatório editado e salvo permanentemente em '{output_filename}'.", "SUCCESS"))
+                print(colorize_text(f"\n✔ Report edited and permanently saved to '{output_filename}'.", "SUCCESS"))
                     
             except Exception as e:
-                print(colorize_text(f"\n! Erro ao abrir o editor. O arquivo foi salvo em '{output_filename}'. Erro: {e}", "ERROR"), file=sys.stderr)
+                print(colorize_text(f"\n! Error opening the editor. The file was saved to '{output_filename}'. Error: {e}", "ERROR"), file=sys.stderr)
         else:
-             # Já está salvo com o texto original da IA no passo anterior
-             print(colorize_text(f"\n✔ Relatório salvo permanentemente em '{output_filename}'.", "SUCCESS"))
+             # Already saved with the original AI text in the previous step
+             print(colorize_text(f"\n✔ Report permanently saved to '{output_filename}'.", "SUCCESS"))
 
     else:
-        # Se não quiser salvar, remove o arquivo temporário
+        # If not saving, removes the temporary file
         if os.path.exists(output_filename):
             os.remove(output_filename)
-            print(colorize_text("\nRelatório não salvo em arquivo.", "WARNING"))
+            print(colorize_text("\nReport not saved to file.", "WARNING"))
+
+    # Final Credits
+    display_credits()
 
 
 if __name__ == "__main__":

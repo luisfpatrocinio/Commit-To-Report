@@ -1,5 +1,6 @@
 {
     "show_hashes": true,
+    "report_language": "English",
     "colors": {
         "success_hex": "#2ecc71",
         "error_hex": "#e74c3c",
