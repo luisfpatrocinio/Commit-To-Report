@@ -4,10 +4,10 @@ import pyperclip
 import sys
 import json
 from datetime import datetime, timedelta
+import re # Added for ANSI code stripping
 # Gemini API library import
 import google.generativeai as genai
 from typing import Optional # For optional typing
-import time # Added for retry logic
 
 # --- Added: .env import and loading ---
 try:
@@ -27,6 +27,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY", "")
 SETTINGS_FILE = 'settings.json'
 DEFAULT_SETTINGS = {
     "show_hashes": True,
+    "show_debug_messages": False, # NEW SETTING: Controls display of debug messages
     "report_language": "English",  # NEW SETTING: Sets the output language for the report
     "colors": {
         "success_hex": "#2ecc71", # Green for success
@@ -47,48 +48,52 @@ ANSI_COLORS = {
 }
 # Global dictionary that will store the Hex colors loaded from settings.json
 APP_COLORS = {}
+# Global variable to control debug output
+DEBUG_ENABLED = False
 
-# --- LANGUAGE MAPPING AND INSTRUCTIONS ---
+# --- UNIFIED SYSTEM INSTRUCTION CORE (Language-Agnostic Template) ---
+SYSTEM_INSTRUCTION_CORE = (
+    "You are a Daily Report assistant for game development. "
+    "Your task is to analyze raw commit messages, planned focus, and blockers, "
+    "and generate a concise Daily Report in **{target_language}**, following the provided standard format. "
+    "Summarize the advances in a single line (maximum 150 characters), maintaining objectivity and "
+    "**AVOIDING ANY EMOJI in the summary text and Focus/Blocker items**."
+    "The output format MUST strictly be the following, using ONLY the emojis indicated in the headers, with no additional introduction or conclusion: "
+    ":white_check_mark: **Advances:** [One-line summary]\n"
+    ":pencil: **Focus:** [List of focus items, starting with '*']\n"
+    ":warning: **Blockers:** [Issues or N/A]"
+)
+# --- LANGUAGE MAPPING (Only UI/Console Strings) ---
 LANG_MAPPING = {
     "English": {
-        "instruction": (
-            "You are a Daily Report assistant for game development. "
-            "Your task is to analyze raw commit messages, planned focus, and blockers, "
-            "and generate a concise Daily Report in **English**, following the provided standard format. "
-            "Summarize the advances in a single line (maximum 150 characters), maintaining objectivity and "
-            "**AVOIDING ANY EMOJI in the summary text and Focus/Blocker items**."
-            "The output format MUST strictly be the following, using ONLY the emojis indicated in the headers, with no additional introduction or conclusion: "
-            ":white_check_mark: **Advances:** [One-line summary]\n"
-            ":pencil: **Focus:** [List of focus items, starting with '*']\n"
-            ":warning: **Blockers:** [Issues or N/A]"
-        ),
+        "target_lang_name": "English",
         "advances_input_header": "ADDITIONAL MANUAL ADVANCES",
         "focus_input_header": "PLANNED FOCUS FOR TODAY",
         "blocks_input_header": "BLOCKERS / ISSUES",
-        "report_header_text": "", # ALTERADO: Removido o cabeçalho final.
         "blocks_na": "N/A",
+        "report_header_text": "", 
     },
     "Portuguese": {
-        "instruction": (
-            "Você é um assistente de Daily Report de desenvolvimento de jogos. "
-            "Sua tarefa é analisar as mensagens de commit brutas, o foco planejado e os bloqueios, "
-            "e gerar um Daily Report conciso em **Português**, seguindo o formato padrão fornecido. "
-            "Resuma os avanços em uma única linha (máximo 150 caracteres), mantendo a objetividade e "
-            "**EVITANDO QUALQUER EMOJI no texto do resumo e nos itens de Foco/Bloqueio**."
-            "O formato de saída DEVE ser estritamente o seguinte, usando APENAS os emojis indicados nos cabeçalhos, sem introdução ou conclusão adicionais: "
-            ":white_check_mark: **Avanços:** [Resumo em uma linha]\n"
-            ":pencil: **Foco:** [Lista de itens do foco, iniciando com '*']\n"
-            ":warning: **Bloqueio:** [Problemas ou N/A]"
-        ),
+        "target_lang_name": "Português",
         "advances_input_header": "AVANÇOS MANUAIS ADICIONAIS",
         "focus_input_header": "FOCO PLANEJADO PARA HOJE",
         "blocks_input_header": "BLOQUEIOS / PROBLEMAS",
-        "report_header_text": "", # ALTERADO: Removido o cabeçalho final.
         "blocks_na": "N/A",
+        "report_header_text": "",
     }
 }
 # ----------------------------------------
 
+def strip_ansi_codes(text: str) -> str:
+    """Removes ANSI color codes from a string for accurate length calculation."""
+    # Pattern to match ANSI escape sequences (e.g., \033[92m)
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    return ansi_escape.sub('', text)
+
+def debug_print(text: str):
+    """Prints a debug message only if the DEBUG_ENABLED flag is true."""
+    if DEBUG_ENABLED:
+        print(colorize_text(f"[DEBUG] {text}", "WARNING"))
 
 def colorize_text(text: str, color_name: str) -> str:
     """
@@ -125,20 +130,26 @@ def display_header():
     LINE = "================================================="
     WIDTH = 65
 
-    def center_text(text):
-        return text.center(WIDTH)
-
+    def center_colored_text(colored_text):
+        """Centers text by calculating width without ANSI codes."""
+        text_length = len(strip_ansi_codes(colored_text))
+        padding = (WIDTH - text_length) // 2
+        return " " * padding + colored_text
+    
+    # Apply color before centering
+    colored_title = colorize_text(TITLE, "HEADER")
+    colored_line = colorize_text(LINE, "HEADER")
+    
     header_lines = [
         "",
-        center_text(LINE),
-        center_text(TITLE),
-        center_text(LINE),
+        center_colored_text(colored_line),
+        center_colored_text(colored_title),
+        center_colored_text(colored_line),
         ""
     ]
     
-    # Applies the header color
-    header_output = "\n".join(header_lines)
-    print(colorize_text(header_output, "HEADER"))
+    # Output the centered header
+    print("\n".join(header_lines))
 
 
 def display_credits():
@@ -148,32 +159,39 @@ def display_credits():
     WIDTH = 65
     GITHUB_URL = "https://github.com/luisfpatrocinio"
     
+    # Helper to center text without counting ANSI codes
+    def center_colored_text(colored_text):
+        text_length = len(strip_ansi_codes(colored_text))
+        padding = (WIDTH - text_length) // 2
+        return " " * padding + colored_text
+
+    
+    colored_title = colorize_text('COMMIT-TO-REPORT', 'HEADER')
+    colored_creator = colorize_text('Patrocinio', 'SUCCESS')
+    colored_github = colorize_text(GITHUB_URL, 'SUCCESS')
+    colored_thanks = colorize_text('Thank you for using it!', 'SUCCESS')
+    
     credit_lines = [
         "",
-        f"|--- {colorize_text('COMMIT-TO-REPORT', 'HEADER')} ---|",
-        f"Created by: Patrocinio",
-        f"GitHub: {GITHUB_URL}",
+        center_colored_text(colorize_text("-" * WIDTH, "HEADER")),
+        center_colored_text(f"|--- {colored_title} ---|"),
+        center_colored_text(f"Created by: {colored_creator}"),
+        center_colored_text(f"GitHub: {colored_github}"),
         "",
-        f"Thank you for using it!",
+        center_colored_text(colored_thanks),
         "",
+        center_colored_text(colorize_text("-" * WIDTH, "HEADER")),
     ]
     
-    # Displays the top line
-    print(colorize_text("-" * WIDTH, "HEADER"))
-    
-    # Displays the credits (using success color for a positive closure)
-    for line in credit_lines:
-        print(colorize_text(line.center(WIDTH), "SUCCESS")) 
-        
-    # Displays the bottom line
-    print(colorize_text("-" * WIDTH, "HEADER"))
+    print("\n".join(credit_lines))
 
 
 def load_settings():
     """
     Loads settings from the settings.json file. Creates one if it doesn't exist.
+    Initializes the global DEBUG_ENABLED flag.
     """
-    global APP_COLORS
+    global APP_COLORS, DEBUG_ENABLED
 
     if not os.path.exists(SETTINGS_FILE):
         print(colorize_text("Configuration file not found. Creating a new one with default settings.", "WARNING"))
@@ -188,6 +206,10 @@ def load_settings():
     
     # Stores the loaded Hex colors (only for documentation/reference)
     APP_COLORS.update(settings.get("colors", DEFAULT_SETTINGS["colors"]))
+
+    # Initialize the global debug flag
+    DEBUG_ENABLED = settings.get("show_debug_messages", False)
+    debug_print(f"Debug Mode is {'ENABLED' if DEBUG_ENABLED else 'DISABLED'}")
 
     return settings
 
@@ -257,10 +279,12 @@ def get_commits_by_date_range(show_hashes):
     if today.weekday() == 0:  
         # Monday: step back 3 days (to include Friday)
         days_to_look_back = 3
+        debug_print("Monday detected: Setting look back to 3 days.")
         print(colorize_text("Monday detected: Fetching commits from the last 3 working days (Friday, Saturday, Sunday) + Today.", "HEADER")) 
     else:
         # Tuesday to Friday: step back 1 day (to include yesterday)
         days_to_look_back = 1
+        debug_print("Weekday detected: Setting look back to 1 day.")
         print(colorize_text("Fetching commits from yesterday and today.", "HEADER"))
 
     # Calculates the start date (start of the day 'days_to_look_back' ago)
@@ -272,6 +296,8 @@ def get_commits_by_date_range(show_hashes):
     
     
     print(colorize_text(f"Filtering commits since {since_date} (exclusive) until {today.strftime('%Y-%m-%d')} (inclusive)...", "HEADER"))
+    debug_print(f"Git log filter: --since={since_date} --until={until_date}")
+
 
     try:
         # --since and --until are used to restrict the period
@@ -331,7 +357,11 @@ def generate_daily_report(model: genai.GenerativeModel, raw_commits: str, custom
     # --- Formatting Advances using dynamic headers ---
     all_advances_input = raw_commits
     if custom_advances.strip():
+        # Use the specific language header for manual advances
         all_advances_input += f"\n--- {lang_config['advances_input_header']} ---\n{custom_advances}\n"
+    
+    # Get the instruction core and inject the target language name
+    system_instruction = SYSTEM_INSTRUCTION_CORE.format(target_language=lang_config['target_lang_name'])
     
     # Checks and formats Focus and Blockers items into lists
     if focus:
@@ -344,7 +374,7 @@ def generate_daily_report(model: genai.GenerativeModel, raw_commits: str, custom
 
     # Prepares the prompt, ensuring the model knows its role and format
     user_prompt = (
-        f"{lang_config['instruction']}\n\n"
+        f"{system_instruction}\n\n" # Use the target language instruction
         f"Generate a team Daily Report based on the following information:\n\n"
         f"--- COMMIT MESSAGES AND ADVANCES ---\n{all_advances_input}\n"
         f"--- {lang_config['focus_input_header']} ---\n{focus_list}\n\n"

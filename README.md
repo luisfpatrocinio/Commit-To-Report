@@ -4,15 +4,16 @@
 
 The **Commit-To-Report** is a Python command-line utility designed to automate the painful process of compiling daily development reports.
 
-It intelligently reads **recent Git commit history**, applies **smart date filtering** (handling weekend breaks automatically), combines this data with **manual team input** (Custom Advances, Focus, Blockers), and uses the **Gemini AI** to summarize everything into a single, concise, and formatted team report ready for copying.
+It intelligently reads recent **Git commit history** (handling weekend breaks automatically), combines this data with **manual team input** (Custom Advances, Focus, Blockers), and uses the **Gemini AI** model to summarize everything into a single, concise, and structured team report.
 
 ### **Key Features**
 
-- **AI Summarization:** Uses Google's **Gemini-2.5-Flash** model to convert raw commit messages and manual updates into a single, structured, one-line _Advances_ summary.
-- **Smart Date Filtering:** Automatically collects commits from the last 2 days (or the **last 3 days \+ Monday** if executed on a Monday).
-- **Custom Input Integration:** Allows the user to input **advances not covered by commits**, **planned focus**, and **blockers** for a complete report.
-- **Copy-Paste Ready:** Generates reports in a standard, copy-paste ready format (@everyone 🚀 Daily Report Time\! 🚀...).
-- **Aesthetics & Usability:** Features a centralized command-line interface with customizable colors (via settings.json) and developer credits.
+- **AI Summarization:** Uses Google's **Gemini-2.5-Flash** to convert raw commit messages and manual input into a single, structured, and concise report.
+- **Intelligent Date Filtering:** Automatically collects commits from the last 2 days, or the last **3 days (Friday, Saturday, Sunday)** if executed on a **Monday**.
+- **User Input Integration:** Allows manual input of **Custom Advances**, **Focus**, and **Blockers** to be included in the AI prompt.
+- **Multi-Language Support:** Configure the output language (English or Portuguese) directly in settings.json.
+- **Customizable Output:** Uses settings.json for fine-tuning display (e.g., showing commit hashes, console colors, and debug mode).
+- **Presentation Ready:** Clears the console, displays a clean, centered header, and copies the final report directly to your clipboard.
 
 ## **⚙️ Installation & Setup**
 
@@ -25,13 +26,13 @@ It intelligently reads **recent Git commit history**, applies **smart date filte
 
 Install the required Python packages using pip:
 
-pip install google-generativeai python-dotenv pyperclip
+pip install \-r requirements.txt
 
 ### **3\. API Key Configuration**
 
 To use the automated report generation, you must configure your Gemini API Key.
 
-1. Get your key from \[Google AI Studio\].
+1. Get your key from Google AI Studio.
 2. Create a file named **.env** in the same directory as the script (get_commit_messages.py).
 3. Add your key to the file in the following format:
 
@@ -46,19 +47,21 @@ python get_commit_messages.py
 
 ### **Command Flow**
 
-The script will automatically initiate the report generation:
+The script will guide you through the process:
 
 1. **Commit Fetch:** Automatically fetches commits from the relevant period (Today/Yesterday or Weekend).
-2. **Input:** Prompts you to manually enter **Custom Advances**, **Focus for Today**, and **Blockers**.
-3. **AI Generation:** Sends the data to Gemini for summarization.
-4. **Output:** Displays the final, formatted report and **copies it to your clipboard**.
-5. **Confirmation:** Asks if you want to save the final report to daily_report.txt and optionally edit it.
+2. **Input:** Prompts you to manually enter **Custom Advances** (work not covered by commits), **Focus for Today**, and **Blockers**.
+3. **AI Generation:** Sends the structured data to the Gemini model for summarization and formatting.
+4. **Output:** Displays the final, formatted report and copies it to your clipboard instantly.
+5. **Confirmation:** Asks if you want to save the final report to daily_report.txt and optionally edit it in your text editor.
 
 ## **🎨 Configuration (settings.json)**
 
-You can customize the script's behavior by modifying the settings.json file generated upon first run:
+The settings.json file is generated on first run and allows you to customize core features, including internationalization and console appearance.
 
-| Setting     | Default    | Description                                                                                                         |
-| :---------- | :--------- | :------------------------------------------------------------------------------------------------------------------ |
-| show_hashes | true       | If true, includes the commit hash and timestamp in the raw data sent to the AI (recommended for better AI context). |
-| colors      | _(Object)_ | Defines the HEX colors for the console output (mapped to ANSI codes).                                               |
+| Setting                 | Default    | Description                                                                                                      |
+| :---------------------- | :--------- | :--------------------------------------------------------------------------------------------------------------- |
+| **report_language**     | "English"  | Sets the language for the final report. Supported: "English" / "Portuguese".                                     |
+| **show_hashes**         | true       | If true, includes the commit hash and timestamp in the raw data sent to the AI (recommended for better context). |
+| **show_debug_messages** | false      | If **true**, displays detailed logs of the script's execution and internal steps.                                |
+| **colors**              | _(Object)_ | Defines the HEX colors for the console output (mapped to ANSI codes).                                            |
